@@ -859,7 +859,7 @@ export function registerCommands(
 
     // ── File History ──────────────────────────────────────────────────────────
 
-    vscode.commands.registerCommand('gitchyan.showFileHistory', async (uri?: vscode.Uri) => {
+    vscode.commands.registerCommand('gitchyan.showFileHistory', async (uri?: vscode.Uri, options?: { repoId: string }) => {
       if (!manager) return;
       // Context menus pass the clicked resource, including inactive editor tabs.
       // Only the Command Palette needs to fall back to the active editor.
@@ -868,7 +868,17 @@ export function registerCommands(
         vscode.window.showInformationMessage(vscode.l10n.t('Open a file to view its history.'));
         return;
       }
-      logPanel.showFileHistory(fileUri);
+      // Keybindings can pass a folder to the original command. Webview file rows
+      // already identify a historical file, even if it is now a directory.
+      const isFolder = uri && !options?.repoId && await vscode.workspace.fs.stat(uri).then(
+        stat => (stat.type & vscode.FileType.Directory) !== 0,
+        () => false,
+      );
+      logPanel.showPathHistory(fileUri, isFolder ? 'folder' : 'file', options?.repoId);
+    }),
+
+    vscode.commands.registerCommand('gitchyan.showFolderHistory', (uri?: vscode.Uri, options?: { repoId: string }) => {
+      if (uri?.scheme === 'file') logPanel.showPathHistory(uri, 'folder', options?.repoId);
     }),
 
     // ── Compare With ────────────────────────────────────────────────────────────

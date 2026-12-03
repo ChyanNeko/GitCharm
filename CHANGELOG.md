@@ -5,6 +5,7 @@ All notable changes to GitCharm are documented in this file.
 ## Unreleased
 
 ### ✨ New Features
+- Use **Show Folder History** in the Explorer, Changes view, or commit detail tree to see commits affecting a folder and its subfolders. Commit details and two-commit comparisons show only changes inside the selected folder.
 - Copy absolute or workspace-relative paths from file and folder context menus in the Changes list.
 - Pull and Update Project automatically save local changes (including untracked files) in a timestamped stash, restore their staged/unstaged state after updating, and remove the temporary stash only after both steps succeed. Conflicting changes remain in the Stash tab for manual recovery, including one file at a time; disable this behavior with `gitchyan.autoStashOnPull`.
 - View a file's history directly from the top of the Explorer, editor or editor-tab context menu, opening Git Log with its repository and file selected. The log's new file-path filter follows renames, supports the existing commit filters and pagination, and works with submodules and worktrees.
@@ -13,6 +14,7 @@ All notable changes to GitCharm are documented in this file.
 - Show a green outgoing arrow beside a branch with commits to push in the Changes header, with a dropdown chevron for the branch picker.
 
 ### 🐛 Bug Fixes
+- Multi-repository updates fetch first and only integrate upstream commits in repositories that need them. GitCharm skips automatic stashing in up-to-date repositories and batches branch and status refreshes during the update.
 - File history in Git Log now shows only the selected file in commit details, including its earlier path across renames, so large commits remain quick to inspect.
 - Squashing outgoing commits now preserves unstaged and untracked working tree changes; only staged changes or unresolved conflicts block the operation.
 - Disable optional index cache writes in GitCharm's Git processes so background status reads do not contend with Pull/autostash and other index-writing operations.

@@ -2,11 +2,11 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { GitService, PullRestoreConflictError } from './GitService';
-import type { WorktreeEntry } from './GitService';
+import type { PullTracking, WorktreeEntry } from './GitService';
 import { getVscodeGitApi, getVscodeRepository } from './VscodeGitApi';
 import type { BranchInfo, CommitNode, RepoMeta, WorkspaceStatus } from '../types/git';
 import { PROJECT_COLORS } from '../types/workspace';
-import { formatGitError } from '../utils/gitErrorUtils';
+import { formatGitError, redactCredentialsInUrls } from '../utils/gitErrorUtils';
 import { mergeCommitLists } from '../utils/mergeCommitLists';
 import { logDebug } from '../utils/Logger';
 
@@ -41,6 +41,14 @@ type WorktreeListener = (repoId: string) => void;
 type OrphanListener = (newlyOrphaned: Array<{ repoId: string; branchName: string }>) => void;
 
 export type { WorktreeEntry };
+
+export interface PullResult {
+  repoId: string;
+  ok: boolean;
+  skipped?: boolean;
+  message: string;
+  restoreConflict?: boolean;
+}
 
 export class WorkspaceGitManager implements vscode.Disposable {
   readonly startupStartedAt = Date.now();
@@ -79,6 +87,7 @@ export class WorkspaceGitManager implements vscode.Disposable {
   private graphDebounce: NodeJS.Timeout | null = null;
   private lastGraphRefresh = 0;
   private graphPendingSince = 0;
+  private pullingWorkspace = false;
   /** Watchers for .git creation under workspace folders — rebuilt when folders/settings change. */
   private gitInitWatchers: vscode.Disposable[] = [];
   private prevHeads = new Map<string, string>();      // repoId → branch name
@@ -675,11 +684,12 @@ export class WorkspaceGitManager implements vscode.Disposable {
   private scheduleRefresh(): void {
     const revision = ++this.statusRevision;
     this.latestFreshStatus = null;
+    if (this.pullingWorkspace) return;
     if (this.refreshDebounce) clearTimeout(this.refreshDebounce);
     this.refreshDebounce = setTimeout(async () => {
-      if (revision !== this.statusRevision) return;
+      if (this.pullingWorkspace || revision !== this.statusRevision) return;
       const status = await this.getStatusForRefresh();
-      if (revision !== this.statusRevision) return;
+      if (this.pullingWorkspace || revision !== this.statusRevision) return;
       this.detectNewUntrackedFiles(status);
       this.statusListeners.forEach(l => l(status));
       // A file event during the scan may not be reflected in its result. Publish
@@ -755,6 +765,7 @@ export class WorkspaceGitManager implements vscode.Disposable {
    * debounces, which exist to absorb working-tree churn.
    */
   private scheduleGraphRefresh(): void {
+    if (this.pullingWorkspace) return;
     const now = Date.now();
     if (this.graphPendingSince === 0) this.graphPendingSince = now;
     if (this.graphDebounce) clearTimeout(this.graphDebounce);
@@ -765,6 +776,7 @@ export class WorkspaceGitManager implements vscode.Disposable {
     this.graphDebounce = setTimeout(() => {
       this.graphDebounce = null;
       this.graphPendingSince = 0;
+      if (this.pullingWorkspace) return;
       this.lastGraphRefresh = Date.now();
       this.graphListeners.forEach(l => l());
     }, Math.min(debounced, capped));
@@ -778,9 +790,10 @@ export class WorkspaceGitManager implements vscode.Disposable {
   }
 
   private scheduleBranchRefresh(): void {
+    if (this.pullingWorkspace) return;
     if (this.branchDebounce) clearTimeout(this.branchDebounce);
     this.branchDebounce = setTimeout(() => {
-      this.branchListeners.forEach(l => l());
+      if (!this.pullingWorkspace) this.branchListeners.forEach(l => l());
     }, 400);
   }
 
@@ -873,8 +886,8 @@ export class WorkspaceGitManager implements vscode.Disposable {
   getServiceForFile(filePath: string): { repoId: string; rootPath: string } | undefined {
     let best: { repoId: string; rootPath: string } | undefined;
     for (const [repoId, meta] of this.repoMetas) {
-      const prefix = meta.rootPath + path.sep;
-      if (filePath.startsWith(prefix) || filePath === meta.rootPath) {
+      const relative = path.relative(meta.rootPath, filePath);
+      if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
         if (!best || meta.rootPath.length > best.rootPath.length) {
           best = { repoId, rootPath: meta.rootPath };
         }
@@ -1078,29 +1091,16 @@ export class WorkspaceGitManager implements vscode.Disposable {
   }
 
   async getAllBranches(): Promise<BranchInfo[]> {
-    const [allBranches, currentBranches] = await Promise.all([
-      Promise.allSettled(Array.from(this.repos.values()).map(r => r.getBranches())),
-      Promise.allSettled(Array.from(this.repos.values()).map(r => r.getCurrentBranch())),
-    ]);
-
-    const branches = allBranches
-      .filter((r): r is PromiseFulfilledResult<BranchInfo[]> => r.status === 'fulfilled')
-      .flatMap(r => r.value);
-
-    // Merge in getCurrentBranch results: they carry isHead:true and detachedTag.
-    // In normal HEAD, getBranches() already marks the right branch isHead:true so
-    // the current branch entry is a duplicate — skip it. In detached HEAD on a tag,
-    // getBranches() has no isHead:true entry, so we append the HEAD entry so the
-    // sidebar knows which tag is active.
-    for (const r of currentBranches) {
-      if (r.status !== 'fulfilled') continue;
-      const cur = r.value;
-      if (!cur.detachedTag && !cur.detachedHash) continue; // normal branch — already handled by getBranches()
-      // Remove any existing entry for this repoId that might have isHead:true (safety)
-      const idx = branches.findIndex(b => b.repoId === cur.repoId && b.isHead);
-      if (idx >= 0) branches.splice(idx, 1);
-      branches.push(cur);
-    }
+    const results = await Promise.allSettled(Array.from(this.repos.values()).map(async repo => {
+      const branches = await repo.getBranches();
+      if (!branches.some(branch => branch.isHead)) {
+        // A detached HEAD isn't in refs/heads. Resolve it only for those worktrees.
+        const head = await repo.getCurrentBranch();
+        if (head.detachedTag || head.detachedHash) branches.push(head);
+      }
+      return branches;
+    }));
+    const branches = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
 
     // For worktree repos, duplicate their isHead branch entry under the main repo's repoId.
     // The Log Panel shows commits with repoId=mainRepo (since worktrees are filtered out),
@@ -1183,18 +1183,50 @@ export class WorkspaceGitManager implements vscode.Disposable {
     if (newlyOrphaned.length > 0) this.orphanListeners.forEach(l => l(newlyOrphaned));
   }
 
-  async pullAll(rebase = false): Promise<Array<{ repoId: string; ok: boolean; message: string; restoreConflict?: boolean }>> {
-    const repos = Array.from(this.repos.values());
-    const results: Array<{ repoId: string; ok: boolean; message: string; restoreConflict?: boolean }> = [];
-    for (const r of repos) {
-      try {
-        const message = rebase ? await r.pullRebase() : await r.pull();
-        results.push({ repoId: r.repoId, ok: true, message });
-      } catch (e: unknown) {
-        results.push({ repoId: r.repoId, ok: false, message: formatGitError(e), restoreConflict: e instanceof PullRestoreConflictError });
-      }
+  async pullAll(rebase?: boolean, repoIds = Array.from(this.repos.keys())): Promise<PullResult[]> {
+    const targets = [...new Set(repoIds)];
+    if (this.pullingWorkspace) {
+      const message = vscode.l10n.t('An update is already in progress for this repository.');
+      return targets.map(repoId => ({ repoId, ok: false, message }));
     }
-    return results;
+    this.pullingWorkspace = true;
+    try {
+      const results = new Map<string, PullResult>();
+      const fetched = new Map<string, PullTracking>();
+      // Fetch first. Keep network operations ordered for linked worktrees that
+      // share refs and for credential prompts handled by the VS Code Git API.
+      for (const repoId of targets) {
+        const repo = this.repos.get(repoId);
+        if (!repo) {
+          results.set(repoId, { repoId, ok: false, message: vscode.l10n.t('Repository not found.') });
+          continue;
+        }
+        try {
+          const tracking = await repo.fetchForPull();
+          if (tracking) fetched.set(repoId, tracking);
+          else results.set(repoId, { repoId, ok: true, skipped: true, message: vscode.l10n.t('No remote tracking branch — skipped') });
+        } catch (error) {
+          results.set(repoId, { repoId, ok: false, message: redactCredentialsInUrls(formatGitError(error)) });
+        }
+      }
+      for (const [repoId, tracking] of fetched) {
+        try {
+          const repo = this.repos.get(repoId);
+          if (!repo) throw new Error(vscode.l10n.t('Repository not found.'));
+          const updated = await repo.updateAfterFetch(tracking, rebase);
+          results.set(repoId, { repoId, ok: true, skipped: !updated, message: updated ? vscode.l10n.t('pulled') : vscode.l10n.t('Already up to date.') });
+        } catch (error) {
+          results.set(repoId, { repoId, ok: false, message: redactCredentialsInUrls(formatGitError(error)), restoreConflict: error instanceof PullRestoreConflictError });
+        }
+      }
+      return targets.map(id => results.get(id)!);
+    } finally {
+      this.pullingWorkspace = false;
+      // Both panels consume branch changes; Git Log also refreshes its graph.
+      // Flush once even on a partial failure, after intermediate stash/ref writes.
+      this.scheduleRefresh();
+      this.scheduleBranchRefresh();
+    }
   }
 
   async pushAll(): Promise<Array<{ repoId: string; ok: boolean; message: string }>> {

@@ -22,6 +22,7 @@ import type { GitProfileService } from '../git/GitProfileService';
 import type { BranchStatusBar } from '../ui/BranchStatusBar';
 import { formatGitError, showGitError, getRawErrorDetail, isPushRejected } from '../utils/gitErrorUtils';
 import { logDebug, logInfo, logWarn, logError, notifyWithLogAction } from '../utils/Logger';
+import { reportPullResults } from '../utils/reportPullResults';
 import { plural } from '../utils/plural';
 import { ViewAndSortSettingsService } from '../settings/ViewAndSortSettingsService';
 import type { ViewAndSortSettings } from '../types/settings';
@@ -1040,24 +1041,11 @@ export class CommitPanelProvider implements vscode.WebviewViewProvider {
       case 'COMMIT_PULL_ALL': {
         await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Pulling all repositories'), cancellable: false },
-          async (_progress) => {
+          async () => {
             const results = await this.manager.pullAll();
-            const failed = results.filter(r => !r.ok);
-            if (failed.length > 0) {
-              const names = new Map(this.manager.getRepoMetas().map(meta => [meta.id, meta.name]));
-              const details = failed.map(r => `${names.get(r.repoId) ?? r.repoId}: ${r.message}`).join('; ');
-              for (const r of failed) {
-                logError('pull-all', `${r.repoId}: ${r.message}`);
-              }
-              notifyWithLogAction('warning', vscode.l10n.t('{0} updated, {1} failed: {2}', results.length - failed.length, failed.length, details));
-            } else {
-              logInfo('pull-all', `Pulled ${results.length} ${results.length === 1 ? 'repository' : 'repositories'}`);
-            }
+            reportPullResults('pull-all', results, this.manager.getRepoMetas(), false);
           }
         );
-        const pullStatus = await this.manager.getAllStatusesFresh();
-        this.post({ type: 'COMMIT_STATUS_UPDATE', repos: this.manager.getRepoMetas(), status: pullStatus });
-        this.postChangelistsUpdate(pullStatus);
         break;
       }
 
@@ -1404,7 +1392,7 @@ export class CommitPanelProvider implements vscode.WebviewViewProvider {
         const repo = this.manager.getRepo(msg.repoId);
         if (!repo) return;
         const absUri = vscode.Uri.file(path.join(repo.rootPath, msg.filePath));
-        await vscode.commands.executeCommand('gitchyan.showFileHistory', absUri);
+        await vscode.commands.executeCommand(msg.isFolder ? 'gitchyan.showFolderHistory' : 'gitchyan.showFileHistory', absUri, { repoId: msg.repoId });
         break;
       }
 

@@ -326,18 +326,9 @@ export class GitLogPanelProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly globalState?: vscode.Memento
   ) {
     this.syncLayoutContext();
-    // The graph refresh goes out immediately: the manager has already debounced
-    // the underlying file-event burst, so delaying it again only adds lag. The
-    // branch query runs in parallel rather than being awaited first, so a slow
-    // `git branch` can't hold up the commit list.
-    const onGraphOrBranchChange = () => {
-      this.broadcast({ type: 'LOG_REFRESH' });
-      void this.pushInitData();
-    };
-
-    // Register manager listeners here so they fire even when the panel has never been opened.
-    // this.post() silently drops messages when the webview is not yet resolved — that's fine,
-    // because resolveWebviewView performs an explicit initial sync when the panel first opens.
+    // A mounted log requests current branches and commits on LOG_REFRESH.
+    // Avoid a second full branch query here, including when no log is open.
+    const onGraphOrBranchChange = () => this.refresh();
     this.managerListeners.push(
       this.manager.onGraphChange(onGraphOrBranchChange),
       this.manager.onBranchChange(onGraphOrBranchChange),
@@ -504,22 +495,17 @@ export class GitLogPanelProvider implements vscode.WebviewViewProvider, vscode.D
     this.pendingFilterBranch = branch ?? null;
   }
 
-  /** Open the owning repository's file history in the preferred Git Log surface. */
-  showFileHistory(fileUri: vscode.Uri): void {
-    // Prefer the deepest repository: a parent workspace must not steal a submodule
-    // or nested worktree's file. path.relative also enforces directory boundaries.
-    const meta = this.manager.getRepoMetas()
-      .filter(m => {
-        const relative = path.relative(m.rootPath, fileUri.fsPath);
-        return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-      })
-      .sort((a, b) => b.rootPath.length - a.rootPath.length)[0];
-    if (!meta || !this.manager.getRepo(meta.id)) {
-      vscode.window.showErrorMessage(vscode.l10n.t('No git repository found for this file.'));
+  /** Open committed history for a working-tree or historical path in the preferred Git Log. */
+  showPathHistory(uri: vscode.Uri, kind: 'file' | 'folder', sourceRepoId?: string): void {
+    const repo = sourceRepoId ? this.manager.getRepo(sourceRepoId) : this.manager.getServiceForFile(uri.fsPath);
+    if (!repo) {
+      vscode.window.showErrorMessage(vscode.l10n.t('No git repository found for this path.'));
       return;
     }
-    this.fileHistoryRepoIds.add(meta.id);
-    const filePath = path.relative(meta.rootPath, fileUri.fsPath).split(path.sep).join('/');
+    this.fileHistoryRepoIds.add(repo.repoId);
+    const relative = path.relative(repo.rootPath, uri.fsPath).split(path.sep).join('/');
+    // A trailing slash keeps folders unambiguous even after deletion or a type change.
+    const filePath = kind === 'folder' ? `${relative || '.'}/` : relative;
     const { target, wasOpen } = this.revealPreferred();
     if (target === 'undocked') {
       this.pendingUndocked = null;
@@ -529,10 +515,11 @@ export class GitLogPanelProvider implements vscode.WebviewViewProvider, vscode.D
       this.pendingScrollHash = null;
       this.pendingScrollRepoId = null;
     }
-    this.pendingFileHistory[target] = { repoId: meta.id, filePath };
+    const history = { repoId: repo.repoId, filePath };
+    this.pendingFileHistory[target] = history;
     // Keep the intent until a matching request acknowledges it. If opening/reloading
     // HTML loses this message, the client's first request delivers it again.
-    if (wasOpen) this.postTo(target, { type: 'LOG_FILTER_BY_FILE', repoId: meta.id, filePath });
+    if (wasOpen) this.postTo(target, { type: 'LOG_FILTER_BY_FILE', ...history });
   }
 
   /** Trigger a full log refresh — call this after any operation that creates new commits. */
@@ -741,6 +728,7 @@ export class GitLogPanelProvider implements vscode.WebviewViewProvider, vscode.D
           this.getVisibleReposWithDefaultBranch(),
           this.getFilteredBranches(),
           iconWebview ? loadIconTheme(iconWebview) : Promise.resolve(undefined),
+          this.refreshActiveProfile(),
         ]);
         post({ type: 'LOG_INIT_DATA', repos, branches, iconTheme });
 
@@ -929,7 +917,7 @@ export class GitLogPanelProvider implements vscode.WebviewViewProvider, vscode.D
       case 'LOG_SHOW_FILE_HISTORY': {
         const repo = this.manager.getRepo(msg.repoId);
         if (!repo) return;
-        await vscode.commands.executeCommand('gitchyan.showFileHistory', vscode.Uri.file(path.join(repo.rootPath, msg.filePath)));
+        this.showPathHistory(vscode.Uri.file(path.join(repo.rootPath, msg.filePath)), msg.isFolder ? 'folder' : 'file', msg.repoId);
         break;
       }
 

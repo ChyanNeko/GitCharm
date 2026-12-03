@@ -227,7 +227,7 @@ export type CommitToHostMsg =
   | { type: 'COMMIT_REVEAL_IN_EXPLORER'; repoId: string; filePath: string }
   | { type: 'COMMIT_REVEAL_IN_OS'; repoId: string; filePath: string }
   | { type: 'COMMIT_COPY_PATH'; repoId: string; entryPath: string; relative: boolean }
-  | { type: 'COMMIT_SHOW_FILE_HISTORY'; repoId: string; filePath: string }
+  | { type: 'COMMIT_SHOW_FILE_HISTORY'; repoId: string; filePath: string; isFolder?: boolean }
   | { type: 'COMMIT_COMPARE_FILE_WITH'; repoId: string; filePath: string }
   | { type: 'COMMIT_COMPARE_FOLDER_WITH'; repoId: string; folderPath: string }
   | { type: 'WORKTREE_REQUEST_LIST' }
@@ -375,7 +375,7 @@ export type LogToHostMsg =
   | { type: 'LOG_CHECKOUT_COMMIT'; requestId: string; repoId: string; hash: string; branchName?: string }
   | { type: 'LOG_REVEAL_IN_EXPLORER'; repoId: string; filePath: string }
   | { type: 'LOG_REVEAL_IN_OS'; repoId: string; filePath: string }
-  | { type: 'LOG_SHOW_FILE_HISTORY'; repoId: string; filePath: string }
+  | { type: 'LOG_SHOW_FILE_HISTORY'; repoId: string; filePath: string; isFolder?: boolean }
   | { type: 'LOG_INIT_REPO' }
   | { type: 'LOG_OPEN_FOLDER' }
   | { type: 'LOG_CLONE_REPO' }

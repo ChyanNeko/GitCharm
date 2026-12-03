@@ -339,7 +339,8 @@ async function handleMessage(
     }
 
     case 'LOG_SHOW_FILE_HISTORY': {
-      await vscode.commands.executeCommand('gitchyan.showFileHistory', vscode.Uri.file(path.join(repo.rootPath, msg.filePath)));
+      const uri = vscode.Uri.file(path.join(repo.rootPath, msg.filePath));
+      await vscode.commands.executeCommand(msg.isFolder ? 'gitchyan.showFolderHistory' : 'gitchyan.showFileHistory', uri, { repoId: repo.repoId });
       return;
     }
 

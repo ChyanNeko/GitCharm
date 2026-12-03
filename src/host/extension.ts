@@ -11,7 +11,8 @@ import { ShelveDocumentProvider } from './utils/ShelveDocumentProvider';
 import { FileAnnotationController } from './ui/FileAnnotationController';
 import { GitProfileService } from './git/GitProfileService';
 import { ProfileStatusBar } from './ui/ProfileStatusBar';
-import { initLogger, logInfo, logWarn, notifyWithLogAction } from './utils/Logger';
+import { reportPullResults } from './utils/reportPullResults';
+import { initLogger } from './utils/Logger';
 import { plural } from './utils/plural';
 import { presentOrphanBranches } from './utils/orphanBranches';
 import { PullRequestManager } from './pullRequests/PullRequestManager';
@@ -201,24 +202,11 @@ async function maybeNotifyIncomingCommits(manager: WorkspaceGitManager, globalSt
   if (picked === doNotShow) {
     await globalState.update(DO_NOT_SHOW_KEY, true);
   } else if (picked === pull) {
-    const metaById = new Map(metas.map(m => [m.id, m]));
     await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Pulling…'), cancellable: false },
       async () => {
-        const results = await manager.pullAll(false);
-        const failed = results.filter(r => !r.ok);
-        const ok = results.filter(r => r.ok);
-        if (failed.length === 0) {
-          logInfo('pull:incoming', `${ok.length} ${ok.length === 1 ? 'repository' : 'repositories'} updated.`);
-          vscode.window.showInformationMessage(plural(ok.length, vscode.l10n.t('1 repository updated.'), vscode.l10n.t('{0} repositories updated.', ok.length)));
-        } else {
-          const failedDesc = failed.map(r => {
-            const name = metaById.get(r.repoId)?.name ?? r.repoId;
-            return `${name}: ${r.message}`;
-          }).join('; ');
-          logWarn('pull:incoming', `${ok.length} updated, ${failed.length} failed`, failedDesc);
-          notifyWithLogAction('warning', vscode.l10n.t('{0} updated, {1} failed: {2}', ok.length, failed.length, failedDesc));
-        }
+        const results = await manager.pullAll();
+        reportPullResults('pull:incoming', results, metas);
       }
     );
   }

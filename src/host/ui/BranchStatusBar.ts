@@ -7,6 +7,7 @@ import { isPrimaryBranch } from '../utils/branchUtils';
 import type { GitLogPanelProvider } from '../panels/GitLogPanelProvider';
 import { formatGitError, showGitError, getRawErrorDetail, isBranchAlreadyExistsError } from '../utils/gitErrorUtils';
 import { logInfo, logWarn, logError, notifyWithLogAction } from '../utils/Logger';
+import { reportPullResults } from '../utils/reportPullResults';
 import { plural } from '../utils/plural';
 import { offerRenameBranchRemoteSync } from '../utils/renameBranchRemoteSync';
 import { handleDirtyCheckout } from '../utils/dirtyCheckoutHandler';
@@ -1018,7 +1019,6 @@ export class BranchStatusBar implements vscode.Disposable {
     if (!pick) return;
 
     const metas = this.manager.getRepoMetas();
-    const metaById = new Map(metas.map(m => [m.id, m]));
 
     await vscode.window.withProgress(
       {
@@ -1028,26 +1028,8 @@ export class BranchStatusBar implements vscode.Disposable {
       },
       async () => {
         const results = await this.manager.pullAll(pick.rebase);
-        const failed = results.filter(r => !r.ok && !r.restoreConflict);
-        const conflicts = results.filter(r => r.restoreConflict);
-        const ok = results.filter(r => r.ok);
-        if (failed.length === 0 && conflicts.length === 0) {
-          const msg = `${ok.length} ${ok.length === 1 ? 'repository' : 'repositories'} updated.`;
-          vscode.window.showInformationMessage(plural(ok.length,
-            vscode.l10n.t('1 repository updated.'),
-            vscode.l10n.t('{0} repositories updated.', ok.length)));
-          logInfo('update-project', msg);
-        } else {
-          const failedDesc = [...conflicts, ...failed].map(r => {
-            const name = metaById.get(r.repoId)?.name ?? r.repoId;
-            return `${name}: ${r.message}`;
-          }).join('; ');
-          logWarn('update-project', `${ok.length} updated, ${conflicts.length} pulled with stash conflicts, ${failed.length} failed.`, failedDesc);
-          notifyWithLogAction('warning', conflicts.length > 0
-            ? vscode.l10n.t('{0} updated, {1} pulled but local changes need manual stash recovery, {2} failed: {3}', ok.length, conflicts.length, failed.length, failedDesc)
-            : vscode.l10n.t('{0} updated, {1} failed: {2}', ok.length, failed.length, failedDesc));
-        }
-        if (conflicts.length > 0) await this.openStashRecovery();
+        reportPullResults('update-project', results, metas);
+        if (results.some(r => r.restoreConflict)) await this.openStashRecovery();
         else await vscode.commands.executeCommand('gitchyan.openLog');
       }
     );
@@ -2300,29 +2282,10 @@ export class BranchStatusBar implements vscode.Disposable {
     await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Pulling "{0}"…', branchName), cancellable: false },
       async () => {
-        const errors: string[] = [];
-        for (const meta of metas) {
-          const repo = this.manager.getRepo(meta.id);
-          if (!repo) continue;
-          try {
-            await repo.pull();
-          } catch (e: unknown) {
-            logError(`pull:${meta.name}`, formatGitError(e), getRawErrorDetail(e));
-            errors.push(`${meta.name}: ${formatGitError(e)}`);
-          }
-        }
-        if (errors.length > 0) {
-          notifyWithLogAction('warning', errorSummary(errors));
-        } else {
-          const msg = `Pulled in ${metas.length} repositories.`;
-          vscode.window.showInformationMessage(plural(metas.length,
-            vscode.l10n.t('Pulled in 1 repository.'),
-            vscode.l10n.t('Pulled in {0} repositories.', metas.length)));
-          logInfo('pull', msg);
-        }
+        const results = await this.manager.pullAll(undefined, metas.map(meta => meta.id));
+        reportPullResults('pull', results, metas);
       }
     );
-    await this.refresh();
   }
 
   private async renameBranchAllRepos(oldName: string, metas: RepoMeta[]): Promise<void> {

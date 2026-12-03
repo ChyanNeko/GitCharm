@@ -130,3 +130,8 @@ export function showGitError(context: string, e: unknown, maxLines = 3): void {
   logError(context, summary, getRawErrorDetail(e));
   notifyWithLogAction('error', summary);
 }
+
+/** Remove embedded HTTP credentials before logging or displaying Git's error text. */
+export function redactCredentialsInUrls(message: string): string {
+  return message.replace(/(https?:\/\/)[^/@\s]+@/g, '$1');
+}

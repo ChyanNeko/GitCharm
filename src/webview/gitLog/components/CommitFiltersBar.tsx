@@ -65,9 +65,9 @@ export function CommitFiltersBar({ filters, branches, tags, repos, resetKey, onF
 
         <DebouncedInput
           value={filters.filePath}
-          placeholder={l10n.t('File path…')}
-          title={l10n.t('Repository-relative file path')}
-          icon="file"
+          placeholder={l10n.t('Path…')}
+          title={l10n.t('Path relative to the repository root. End folder paths with /.')}
+          icon={filters.filePath.endsWith('/') ? 'folder' : 'file'}
           onChange={v => onFilterChange('filePath', v)}
           debounceMs={600}
           resetKey={resetKey}

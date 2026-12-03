@@ -436,6 +436,12 @@
         "icon": "$(history)"
       },
       {
+        "command": "gitchyan.showFolderHistory",
+        "title": "%command.showFolderHistory.title%",
+        "category": "gitchyan",
+        "icon": "$(history)"
+      },
+      {
         "command": "gitchyan.compareWith",
         "title": "%command.compareWith.title%",
         "category": "gitchyan",
@@ -868,6 +874,10 @@
           "when": "resourceScheme == file"
         },
         {
+          "command": "gitchyan.showFolderHistory",
+          "when": "false"
+        },
+        {
           "command": "gitchyan.compareWith",
           "when": "resourceScheme == file"
         },
@@ -902,6 +912,11 @@
       ],
       "explorer/context": [
         {
+          "command": "gitchyan.showFolderHistory",
+          "when": "resourceScheme == file && explorerResourceIsFolder",
+          "group": "navigation@1"
+        },
+        {
           "command": "gitchyan.showFileHistory",
           "when": "resourceScheme == file && !explorerResourceIsFolder",
           "group": "navigation@1"
@@ -913,6 +928,11 @@
         }
       ],
       "gitchyan/explorer": [
+        {
+          "command": "gitchyan.showFolderHistory",
+          "when": "resourceScheme == file && explorerResourceIsFolder",
+          "group": "navigation@1"
+        },
         {
           "command": "gitchyan.showFileHistory",
           "when": "resourceScheme == file && !explorerResourceIsFolder",

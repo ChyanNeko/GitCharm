@@ -62,6 +62,12 @@ class StashCleanupRecoveryError extends Error {}
 /** The remote update succeeded, but local changes must be restored manually. */
 export class PullRestoreConflictError extends Error {}
 
+export interface PullTracking {
+  branch: string;
+  remote: string;
+  upstream: string;
+}
+
 export class GitService {
   // Linked worktrees share their stash reflog. Serialize our stash mutations
   // across services as well as across panels within one repository.
@@ -426,144 +432,35 @@ export class GitService {
   }
 
   async getBranches(): Promise<BranchInfo[]> {
-    const tipMetadata = new Map<string, {
-      hash: string;
-      date?: string;
-      dateRelative?: string;
-      message?: string;
-      author?: string;
-    }>();
-    try {
-      const raw = await this.git.raw([
-        'for-each-ref',
-        '--format=%(objectname)%00%(committerdate:iso-strict)%00%(committerdate:relative)%00%(authorname)%00%(contents:subject)%00%(refname:short)',
-        'refs/heads/',
-        'refs/remotes/',
-      ]);
-      for (const line of raw.trim().split('\n')) {
-        const [hash, date, dateRelative, author, message, name] = line.split('\0');
-        if (hash && name) {
-          tipMetadata.set(name, {
-            hash,
-            date: date || undefined,
-            dateRelative: dateRelative || undefined,
-            author: author || undefined,
-            message: message || undefined,
-          });
-        }
-      }
-    } catch { /* branch refs still come from the primary provider */ }
-
-    const goneBranches = new Set<string>();
-    try {
-      const raw = await this.git.raw([
-        'for-each-ref',
-        '--format=%(refname:short)%00%(upstream:track)',
-        'refs/heads/',
-      ]);
-      for (const line of raw.trim().split('\n')) {
-        const [name, track] = line.split('\0');
-        if (name && track === '[gone]') goneBranches.add(name);
-      }
-    } catch { /* upstream:track unsupported or no upstream configured — treat as not gone */ }
-
-    const vsRepo = this.vsRepo();
-    if (vsRepo) {
-      // getBranches({ remote: false }) returns local branches (RefType.Head),
-      // getBranches({ remote: true }) returns remote-tracking branches (RefType.RemoteHead).
-      // We filter by RefType to avoid duplicates if the API returns both in either call.
-      const [localRefs, remoteRefs] = await Promise.all([
-        vsRepo.getBranches({ remote: false, sort: 'committerdate' }),
-        vsRepo.getBranches({ remote: true,  sort: 'committerdate' }),
-      ]);
-      const head = vsRepo.state.HEAD;
-      const branches: BranchInfo[] = [];
-
-      const headIsOnBranch = head?.type === RefType.Head;
-      for (const ref of localRefs.filter(r => r.type === RefType.Head)) {
-        const name = ref.name ?? '';
-        const isHead = headIsOnBranch && name === head?.name;
-        branches.push({
-          repoId: this.repoId,
-          name,
-          fullName: `refs/heads/${name}`,
-          isHead,
-          isRemote: false,
-          upstreamGone: goneBranches.has(name),
-          lastCommitHash: ref.commit ?? tipMetadata.get(name)?.hash,
-          lastCommitDate: tipMetadata.get(name)?.date,
-          lastCommitDateRelative: tipMetadata.get(name)?.dateRelative,
-          lastCommitMessage: tipMetadata.get(name)?.message,
-          lastCommitAuthor: tipMetadata.get(name)?.author,
-          aheadBehind: (isHead && head!.ahead !== undefined && head!.behind !== undefined)
-            ? { ahead: head!.ahead, behind: head!.behind }
-            : undefined,
-        });
-      }
-
-      for (const ref of remoteRefs.filter(r => r.type === RefType.RemoteHead)) {
-        // ref.name is already the full "remote/branch" string (e.g. "origin/noissue/team/x").
-        // Use ref.remote for the remote name — splitting ref.name on '/' breaks for branch
-        // names that themselves contain slashes.
-        const name = ref.name ?? '';
-        // Skip the remote's symbolic default-branch pointer (e.g. "origin/HEAD") — it's not
-        // a real branch, just an alias, and would otherwise show up as a phantom branch.
-        if (name.endsWith('/HEAD')) continue;
-        const remoteName = ref.remote ?? name.split('/')[0];
-        branches.push({
-          repoId: this.repoId,
-          name,
-          fullName: `refs/remotes/${name}`,
-          isHead: false,
-          isRemote: true,
-          remoteName,
-          lastCommitHash: ref.commit ?? tipMetadata.get(name)?.hash,
-          lastCommitDate: tipMetadata.get(name)?.date,
-          lastCommitDateRelative: tipMetadata.get(name)?.dateRelative,
-          lastCommitMessage: tipMetadata.get(name)?.message,
-          lastCommitAuthor: tipMetadata.get(name)?.author,
-        });
-      }
-
-      return branches;
+    // HEAD, upstream state and tip metadata all come from the same ref snapshot.
+    const raw = await this.git.raw([
+      'for-each-ref', '--sort=-committerdate',
+      '--format=%(refname)%00%(HEAD)%00%(objectname)%00%(upstream)%00%(upstream:track)%00%(committerdate:iso-strict)%00%(committerdate:relative)%00%(authorname)%00%(contents:subject)',
+      'refs/heads/', 'refs/remotes/',
+    ]);
+    const local: BranchInfo[] = [];
+    const remote: BranchInfo[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      const [fullName, head, hash, upstream, track, date, dateRelative, author, message] = line.split('\0');
+      const isRemote = fullName.startsWith('refs/remotes/');
+      const name = fullName.slice(isRemote ? 'refs/remotes/'.length : 'refs/heads/'.length);
+      if (isRemote && name.endsWith('/HEAD')) continue;
+      const upstreamGone = track === '[gone]';
+      const branch: BranchInfo = {
+        repoId: this.repoId, fullName, name, isRemote, isHead: head === '*',
+        remoteName: isRemote ? name.split('/')[0] : undefined,
+        upstreamGone,
+        aheadBehind: upstream && !upstreamGone ? {
+          ahead: Number(/ahead (\d+)/.exec(track)?.[1] ?? 0),
+          behind: Number(/behind (\d+)/.exec(track)?.[1] ?? 0),
+        } : undefined,
+        lastCommitHash: hash, lastCommitDate: date, lastCommitDateRelative: dateRelative,
+        lastCommitAuthor: author, lastCommitMessage: message,
+      };
+      (isRemote ? remote : local).push(branch);
     }
-
-    // Fallback: simple-git
-    const result = await this.git.branch(['-avv', '--sort=-committerdate']);
-    const branches: BranchInfo[] = [];
-    for (const [name, branch] of Object.entries(result.branches)) {
-      // Skip the detached HEAD pseudo-entry (e.g. "(HEAD detached at a9b68a1)")
-      if (branch.current && name.startsWith('(HEAD detached')) continue;
-      const isRemote = name.startsWith('remotes/');
-      const cleanName = isRemote ? name.replace(/^remotes\//, '') : name;
-      // Skip the remote's symbolic default-branch pointer (e.g. "origin/HEAD") — it's not
-      // a real branch, just an alias, and would otherwise show up as a phantom branch.
-      if (isRemote && cleanName.endsWith('/HEAD')) continue;
-      const remoteName = isRemote ? cleanName.split('/')[0] : undefined;
-      let aheadBehind: { ahead: number; behind: number } | undefined;
-      const full = branch.label?.match(/\[.+?: ahead (\d+), behind (\d+)\]/);
-      const aheadOnly = branch.label?.match(/\[.+?: ahead (\d+)\]/);
-      const behindOnly = branch.label?.match(/\[.+?: behind (\d+)\]/);
-      if (full) aheadBehind = { ahead: parseInt(full[1], 10), behind: parseInt(full[2], 10) };
-      else if (aheadOnly) aheadBehind = { ahead: parseInt(aheadOnly[1], 10), behind: 0 };
-      else if (behindOnly) aheadBehind = { ahead: 0, behind: parseInt(behindOnly[1], 10) };
-      branches.push({
-        repoId: this.repoId,
-        name: cleanName,
-        fullName: isRemote ? `refs/remotes/${cleanName}` : `refs/heads/${cleanName}`,
-        isHead: branch.current,
-        isRemote,
-        remoteName,
-        upstreamGone: !isRemote && goneBranches.has(cleanName),
-        lastCommitHash: tipMetadata.get(cleanName)?.hash ?? branch.commit,
-        lastCommitDate: tipMetadata.get(cleanName)?.date,
-        lastCommitDateRelative: tipMetadata.get(cleanName)?.dateRelative,
-        lastCommitMessage: tipMetadata.get(cleanName)?.message,
-        lastCommitAuthor: tipMetadata.get(cleanName)?.author,
-        aheadBehind,
-      });
-    }
-    return branches;
+    return [...local, ...remote];
   }
 
   /** Parses the null-byte-delimited `%H%x00%h%x00%P%x00%an%x00%ae%x00%ai%x00%ci%x00%D%x00%s` git log format shared by getLog and getCommitsBetween. */
@@ -655,15 +552,17 @@ export class GitService {
       revisionArgs = ['--exclude=refs/stash', '--all'];
     }
     args.push(...revisionArgs);
-    if (opts?.filterFilePath) {
-      // One literal path keeps Git's filtering and rename tracking in the paged query.
+    const historyPath = opts?.filterFilePath;
+    const followFile = !!historyPath && !historyPath.endsWith('/');
+    if (historyPath) {
+      args.push(...(followFile ? ['--follow', '--name-status'] : ['--no-follow']));
       // Names containing '*', '[' or ':' must not become pathspec patterns.
-      args.push('--follow', '--name-status', '--', `:(literal)${opts.filterFilePath}`);
+      args.push('--', `:(literal)${historyPath}`);
     }
     const hashPrefix = isHashSearch ? opts!.filterText!.trim().toLowerCase() : null;
     let commits: CommitNode[];
     let followedFileEntries: Array<{ hash: string; path?: string; oldPath?: string }> = [];
-    if (opts?.filterFilePath && filterArgs.length > 0) {
+    if (followFile && filterArgs.length > 0) {
       // Git only follows a rename when the rename commit passes its log filters.
       // Walk the file first, then let Git apply its normal regexp/date filters to
       // those hashes. Small chunks bound argv/output, and stop once the page is full.
@@ -671,8 +570,8 @@ export class GitService {
         'log', '--date-order', '--follow', '--name-status', '--format=%H%x00', ...revisionArgs,
         // --after is a traversal cutoff and is ignored by --no-walk. Applying
         // the lower bound here only drops ancestors too old to match the query.
-        ...(opts.filterDateFrom ? [`--after=${opts.filterDateFrom}`] : []),
-        '--', `:(literal)${opts.filterFilePath}`,
+        ...(opts?.filterDateFrom ? [`--after=${opts.filterDateFrom}`] : []),
+        '--', `:(literal)${historyPath}`,
       ]);
       followedFileEntries = this._parseFollowedFileEntries(hashesRaw);
       const hashes = followedFileEntries.map(entry => entry.hash);
@@ -686,7 +585,7 @@ export class GitService {
     } else {
       const raw = await this.git.raw(args);
       commits = this._parseLogOutput(raw);
-      if (opts?.filterFilePath) followedFileEntries = this._parseFollowedFileEntries(raw);
+      if (followFile) followedFileEntries = this._parseFollowedFileEntries(raw);
     }
     if (hashPrefix) commits = commits.filter(c => c.hash.toLowerCase().startsWith(hashPrefix));
     if (followedFileEntries.length > 0) {
@@ -868,7 +767,7 @@ export class GitService {
       const s = stats.get(filePath);
       files.push({ status: statusCode, path: filePath, added: s?.added, removed: s?.removed, ...(oldPath ? { oldPath } : {}) });
     }
-    return filePath ? files.filter(file => file.path === filePath) : files;
+    return filePath && !filePath.endsWith('/') ? files.filter(file => file.path === filePath) : files;
   }
 
   async getFileHistory(filePath: string, limit = 2000): Promise<Array<{
@@ -1005,7 +904,7 @@ export class GitService {
         const s = stats.get(filePath);
         files.push({ status: statusCode, path: filePath, added: s?.added, removed: s?.removed, ...(oldPath ? { oldPath } : {}) });
       }
-      return paths?.length ? files.filter(file => paths.includes(file.path)) : files;
+      return paths?.length && !paths.some(p => p.endsWith('/')) ? files.filter(file => paths.includes(file.path)) : files;
     } catch { return []; }
   }
 
@@ -1732,12 +1631,100 @@ export class GitService {
     });
   }
 
+  private async getPullTracking(): Promise<PullTracking | undefined> {
+    const branch = (await this.git.raw(['branch', '--show-current'])).trim();
+    if (!branch) return undefined;
+    const ref = `refs/heads/${branch}`;
+    const raw = await this.git.raw(['for-each-ref', '--format=%(refname)%00%(upstream:remotename)%00%(upstream)', ref]);
+    const [name, remote, upstream] = raw.trimEnd().split('\0');
+    return name === ref && remote && upstream ? { branch, remote, upstream } : undefined;
+  }
+
+  async fetchForPull(): Promise<PullTracking | undefined> {
+    const tracking = await this.getPullTracking();
+    if (tracking && tracking.remote !== '.') {
+      const vsRepo = this.vsRepo();
+      if (vsRepo?.state.remotes.some(remote => remote.name === tracking.remote)) {
+        // Retain VS Code's credential provider for authenticated remotes.
+        await vsRepo.fetch({ remote: tracking.remote, prune: true });
+      } else {
+        await this.git.raw(['fetch', '--prune', '--no-recurse-submodules', '--', tracking.remote]);
+      }
+    }
+    return tracking;
+  }
+
+  async updateAfterFetch(tracking: PullTracking, rebase?: boolean): Promise<boolean> {
+    return this.withPullLock(async () => {
+      const current = await this.getPullTracking();
+      if (current?.branch !== tracking.branch || current.remote !== tracking.remote || current.upstream !== tracking.upstream) {
+        throw new Error(vscode.l10n.t('The current branch or its upstream changed during the update. Retry the update.'));
+      }
+      // Read Git's fetched ref, including when a previous fetch already advanced it.
+      // A missing/pruned upstream is an error, never an up-to-date result.
+      const incoming = await this.git.raw(['rev-list', '-1', `HEAD..${tracking.upstream}`, '--']);
+      if (!incoming.trim()) return false;
+      await this.runPullAutoStash(() => this.integrateFetchedUpstream(tracking, rebase));
+      return true;
+    });
+  }
+
+  /** Merge or rebase locally. Keep the remote-tracking reflog for rebase's
+   * fork point, so commits removed by an upstream rewrite aren't replayed. */
+  private async integrateFetchedUpstream(tracking: PullTracking, rebase?: boolean): Promise<void> {
+    const { branch, upstream } = tracking;
+    const rebaseArgs = ['rebase', '--fork-point'];
+    if (rebase) {
+      await this.git.raw([...rebaseArgs, upstream]);
+      return;
+    }
+
+    const ff = (await this.git.getConfig('pull.ff')).value;
+    if (ff === 'only') {
+      await this.git.raw(['merge', '--ff-only', upstream]);
+      return;
+    }
+
+    const args = ['merge', '--no-edit'];
+    // An explicit Merge choice overrides pull.rebase. Entry points without a
+    // strategy picker use the branch-specific policy, then the Git-wide one.
+    if (rebase === undefined) {
+      const branchKey = `branch.${branch}.rebase`;
+      const [branchMode, defaultMode] = await Promise.all([this.git.getConfig(branchKey), this.git.getConfig('pull.rebase')]);
+      const mode = branchMode.value ?? defaultMode.value;
+      if (mode === 'merges' || mode === 'm' || mode === 'interactive' || mode === 'i') {
+        const option = mode === 'merges' || mode === 'm' ? '--rebase-merges' : '--interactive';
+        await this.git.raw([...rebaseArgs, option, upstream]);
+        return;
+      }
+      if (mode !== null) {
+        const key = branchMode.value !== null ? branchKey : 'pull.rebase';
+        if ((await this.git.raw(['config', '--bool', '--get', key])).trim() === 'true') {
+          await this.git.raw([...rebaseArgs, upstream]);
+          return;
+        }
+      } else if (ff === null) {
+        // Preserve git pull's refusal to reconcile divergent branches without a policy.
+        args.push('--ff-only');
+      }
+    }
+    if (ff !== null) {
+      const allowFF = (await this.git.raw(['config', '--bool', '--get', 'pull.ff'])).trim() === 'true';
+      args.push(allowFF ? '--ff' : '--no-ff');
+    }
+    await this.git.raw([...args, upstream]);
+  }
+
   /** Save and restore this repository's local work independently of git.autoStash. */
-  private async withPullAutoStash<T>(update: () => Promise<T>): Promise<T> {
+  private withPullAutoStash<T>(update: () => Promise<T>): Promise<T> {
+    return this.withPullLock(() => this.runPullAutoStash(update));
+  }
+
+  private async withPullLock<T>(operation: () => Promise<T>): Promise<T> {
     if (this.pullInProgress) throw new Error(vscode.l10n.t('An update is already in progress for this repository.'));
     this.pullInProgress = true;
     try {
-      return await this.withStashMutation(() => this.runPullAutoStash(update));
+      return await this.withStashMutation(operation);
     } finally {
       this.pullInProgress = false;
     }

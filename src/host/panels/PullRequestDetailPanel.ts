@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import { getWebviewHtml } from '../utils/webviewHtml';
 import type { WorkspaceGitManager } from '../git/WorkspaceGitManager';
-import { redactCredentialsInUrls, type PullRequestManager } from '../pullRequests/PullRequestManager';
+import type { PullRequestManager } from '../pullRequests/PullRequestManager';
 import { PullRequestDocumentProvider } from '../pullRequests/PullRequestDocumentProvider';
 import { loadIconTheme } from '../utils/IconThemeService';
 import type { ChangedFile, FileDiffContent, HostToPrDetailMsg, PrDetailToHostMsg, PullRequestSummary } from '../types/messages';
-import { formatGitError, getRawErrorDetail } from '../utils/gitErrorUtils';
+import { formatGitError, getRawErrorDetail, redactCredentialsInUrls } from '../utils/gitErrorUtils';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { getAiModelLabel } from '../utils/aiModelLabel';
 import { buildPrompt } from '../ai/prompts';

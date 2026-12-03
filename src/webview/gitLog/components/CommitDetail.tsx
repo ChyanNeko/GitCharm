@@ -11,6 +11,7 @@ import { AuthorAvatar } from '../../shared/AuthorAvatar';
 import { CommitRow } from '../../shared/CommitRow';
 import { FileTreeView } from '../../shared/FileTreeView';
 import { GenericFileTree } from '../../shared/GenericFileTree';
+import { ContextMenu } from '../../commitPanel/components/ContextMenu';
 import { handleTreeNavKeyDown } from '../../shared/keyboardNav';
 import type { ChangedFile } from '../../../host/types/messages';
 import * as l10n from '@vscode/l10n';
@@ -250,6 +251,7 @@ export function CommitDetail({ commit, fullMessage, range, files, selectedFile, 
   const [mergeCommitFilesLoading, setMergeCommitFilesLoading] = useState<Record<string, boolean>>({});
   const pendingRef = useRef<Map<string, (msg: HostToLogMsg) => void>>(new Map());
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; file: FileEntry } | null>(null);
+  const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   const [refsExpanded, setRefsExpanded] = useState(false);
   const [descendantBranches, setDescendantBranches] = useState<{ local: string[]; remote: string[]; tags: string[] }>({ local: [], remote: [], tags: [] });
   const [loadingDescendants, setLoadingDescendants] = useState(false);
@@ -942,6 +944,18 @@ export function CommitDetail({ commit, fullMessage, range, files, selectedFile, 
         />
       )}
 
+      {folderMenu && commit && !range && (
+        <ContextMenu
+          x={folderMenu.x}
+          y={folderMenu.y}
+          items={[{ id: 'folder-history', icon: 'history', label: l10n.t('Show Folder History') }]}
+          onSelect={() => getVsCodeApi().postMessage({
+            type: 'LOG_SHOW_FILE_HISTORY', repoId: commit.repoId, filePath: folderMenu.path, isFolder: true,
+          } satisfies LogToHostMsg)}
+          onClose={() => setFolderMenu(null)}
+        />
+      )}
+
       {/* File list */}
       <div style={styles.fileList} onKeyDown={(e) => handleTreeNavKeyDown(e, e.currentTarget)}>
         {activeLoading && <div style={styles.loading}>{l10n.t('Loading files...')}</div>}
@@ -963,6 +977,8 @@ export function CommitDetail({ commit, fullMessage, range, files, selectedFile, 
             isFileContextActive={f => ctxMenu?.file.path === f.path}
             onOpenFile={f => openVscodeDiff(f, activeHash)}
             onContextMenuFile={range ? undefined : (e, f) => setCtxMenu({ x: e.clientX, y: e.clientY, file: f })}
+            isDirContextActive={dir => folderMenu?.path === dir}
+            onContextMenuDir={range ? undefined : (e, dir) => setFolderMenu({ x: e.clientX, y: e.clientY, path: dir })}
           />
         )}
       </div>

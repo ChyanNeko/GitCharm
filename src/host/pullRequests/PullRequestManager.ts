@@ -3,6 +3,7 @@ import type { WorkspaceGitManager } from '../git/WorkspaceGitManager';
 import { parseRemoteUrl, resolveProvider } from './remoteUrlParser';
 import { createProvider } from './PullRequestProviderFactory';
 import type { BitbucketCredentials, PatAccount, PatCredentialStore } from './PatCredentialStore';
+import { redactCredentialsInUrls } from '../utils/gitErrorUtils';
 import { logError, logWarn } from '../utils/Logger';
 import type {
   ActionResult, ChangedFile, CiCheck, CreatePullRequestInput, CreatePullRequestResult, FileDiffContent, FileDiffRefs, ForgeProvider,
@@ -792,11 +793,6 @@ export class PullRequestManager {
       return { ok: false, error: redactCredentialsInUrls(message) };
     }
   }
-}
-
-/** Strips embedded `user:pass@` credentials from any URL in a git error message before it's logged or shown — `getCheckoutSource` may fetch from a literal credential-embedded URL (e.g. Bitbucket) rather than a named remote, and git's own error text echoes the URL verbatim. */
-export function redactCredentialsInUrls(message: string): string {
-  return message.replace(/(https?:\/\/)[^/@\s]+@/g, '$1');
 }
 
 interface TokenCredentials {

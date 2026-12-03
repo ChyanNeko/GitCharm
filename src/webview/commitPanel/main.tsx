@@ -98,6 +98,7 @@ const FOLDER_CONTEXT_ITEMS = (): ContextMenuEntry[] => [
   { id: 'shelve',    label: l10n.t('Shelve Changes'),      icon: 'archive' },
   { id: 'stash',     label: l10n.t('Stash Changes'),       icon: 'git-stash' },
   { id: 'compare-with', label: l10n.t('Compare with…'),    icon: 'git-compare' },
+  { id: 'folder-history', label: l10n.t('Show Folder History'), icon: 'history' },
   { separator: true },
   { id: 'gitignore', label: l10n.t('Add to .gitignore'),  icon: 'exclude' },
   { separator: true },
@@ -160,6 +161,7 @@ const VSCODE_FOLDER_STAGED_ITEMS = (): ContextMenuEntry[] => [
   { id: 'unstage',  label: l10n.t('Unstage Folder'),       icon: 'remove' },
   { separator: true },
   { id: 'compare-with', label: l10n.t('Compare with…'),    icon: 'git-compare' },
+  { id: 'folder-history', label: l10n.t('Show Folder History'), icon: 'history' },
   { separator: true },
   { id: 'refresh',  label: l10n.t('Refresh'),              icon: 'refresh' },
 ];
@@ -170,6 +172,7 @@ const VSCODE_FOLDER_UNSTAGED_ITEMS = (): ContextMenuEntry[] => [
   { id: 'shelve',   label: l10n.t('Shelve Changes'),        icon: 'archive' },
   { id: 'stash',    label: l10n.t('Stash Changes'),         icon: 'git-stash' },
   { id: 'compare-with', label: l10n.t('Compare with…'),    icon: 'git-compare' },
+  { id: 'folder-history', label: l10n.t('Show Folder History'), icon: 'history' },
   { separator: true },
   { id: 'gitignore',label: l10n.t('Add to .gitignore'),    icon: 'exclude' },
   { separator: true },
@@ -1077,6 +1080,9 @@ function App() {
         break;
       case 'compare-with':
         send({ type: 'COMMIT_COMPARE_FOLDER_WITH', repoId: ctx.repoId, folderPath: ctx.folderPath });
+        break;
+      case 'folder-history':
+        send({ type: 'COMMIT_SHOW_FILE_HISTORY', repoId: ctx.repoId, filePath: ctx.folderPath, isFolder: true });
         break;
       case 'copy-path':
       case 'copy-relative-path':
@@ -2156,6 +2162,7 @@ function App() {
               { id: 'shelve',     label: l10n.t('Shelve Changes'),     icon: 'archive' },
               { id: 'stash',      label: l10n.t('Stash Changes'),      icon: 'git-stash' },
               { id: 'compare-with', label: l10n.t('Compare with…'),   icon: 'git-compare' },
+              { id: 'folder-history', label: l10n.t('Show Folder History'), icon: 'history' },
               { separator: true },
               { id: 'gitignore',  label: l10n.t('Add to .gitignore'), icon: 'exclude' },
               { separator: true },
