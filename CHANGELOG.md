@@ -7,7 +7,7 @@ All notable changes to GitCharm are documented in this file.
 ### ✨ New Features
 - Use **Show Folder History** in the Explorer, Changes view, or commit detail tree to see commits affecting a folder and its subfolders. Commit details and two-commit comparisons show only changes inside the selected folder.
 - Copy absolute or workspace-relative paths from file and folder context menus in the Changes list.
-- Pull and Update Project automatically save local changes (including untracked files) in a timestamped stash, restore their staged/unstaged state after updating, and remove the temporary stash only after both steps succeed. Conflicting changes remain in the Stash tab for manual recovery, including one file at a time; disable this behavior with `gitchyan.autoStashOnPull`.
+- Pull and Update Project automatically save local changes, including untracked files, before updating. Files that can be restored keep their staged and unstaged changes. Only conflicting files remain in the Stash tab for manual recovery. Disable automatic stashing with `gitchyan.autoStashOnPull`.
 - View a file's history directly from the top of the Explorer, editor or editor-tab context menu, opening Git Log with its repository and file selected. The log's new file-path filter follows renames, supports the existing commit filters and pagination, and works with submodules and worktrees.
 - Select consecutive outgoing commits with Shift-click in the Push Preview, Push tab, or Git Log, then right-click to squash them in an editable commit-message panel.
 - Preview one repository's outgoing commits and changed files in an editor tab before confirming Push; multi-repository actions open the Push tab for review.

@@ -32,5 +32,5 @@ export function createGit(baseDir?: string, options: Partial<SimpleGitOptions> =
     config: ['core.quotePath=false', ...(options.config ?? [])],
     unsafe: { ...INHERITED_ENV_ALLOWANCES, ...options.unsafe },
   });
-  return git.env(GIT_ENV);
+  return git.env({ ...GIT_ENV });
 }

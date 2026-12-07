@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { SimpleGit, StatusResult } from 'simple-git';
 import { createGit } from './gitClient';
+import { preparePullStashRestore } from './pullStash';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1775,6 +1776,9 @@ export class GitService {
     let result: T;
     try {
       result = await update();
+      if (await this.hasUnfinishedGitOperation()) {
+        throw new Error(vscode.l10n.t('The repository has unresolved changes after the pull.'));
+      }
     } catch (error) {
       // Do not apply local work onto an unfinished merge/rebase. A failed
       // status check also leaves the backup alone instead of guessing.
@@ -1801,8 +1805,18 @@ export class GitService {
       ), error);
     }
 
+    let restore: Awaited<ReturnType<typeof preparePullStashRestore>>;
     try {
-      await this.checkPullStashCanApply(stashHash);
+      restore = await preparePullStashRestore(this.git, this.rootPath, stashHash);
+      const [staged, working] = await Promise.all([
+        this.git.raw(['diff', '--cached', '--name-only', '-z', '--ignore-submodules=none', restore.head, '--']),
+        this.git.raw(['status', '--porcelain', '-z', '-uno', '--ignore-submodules=all']),
+      ]);
+      if (await this.hasUnfinishedGitOperation()
+        || staged.length || working.length
+        || await this.getFullHash() !== restore.head) {
+        throw new Error(vscode.l10n.t('The repository has unresolved changes after the pull.'));
+      }
     } catch (error) {
       const message = vscode.l10n.t(
         'Pull completed, but local changes conflict with the update or could not be safely checked. Stash {0} was kept; apply its files manually from the Stash tab. {1}',
@@ -1814,7 +1828,7 @@ export class GitService {
 
     try {
       // --index preserves the staged/unstaged split as well as file contents.
-      await this.git.raw(['stash', 'apply', '--index', stashHash]);
+      if (restore.restoreHash) await this.git.raw(['stash', 'apply', '--index', restore.restoreHash]);
     } catch (error) {
       const message = vscode.l10n.t(
         'Pull completed, but restoring local changes caused conflicts. Stash {0} was kept; resolve any partially applied files before applying files manually from the Stash tab. {1}',
@@ -1824,20 +1838,43 @@ export class GitService {
       throw new PullRestoreConflictError(message);
     }
 
-    try {
-      // Stash entries are shared by worktrees and their numeric refs can move.
-      // If another entry became newest, leave ours rather than drop that entry.
-      const newest = (await this.git.raw(['rev-parse', '--verify', 'refs/stash'])).trim();
-      if (newest !== stashHash) throw new Error('Stash list changed during update');
-      await this.dropStashByHash(stashHash);
-    } catch (error) {
-      if (error instanceof StashCleanupRecoveryError) throw error;
+    if (restore.conflict?.subject) {
+      try {
+        await this.git.raw(['stash', 'store', '-m', restore.conflict.subject, restore.conflict.hash]);
+      } catch (error) {
+        const message = vscode.l10n.t(
+          'Pull completed and non-conflicting files were restored, but the conflict-only stash could not be saved. The original stash {0} was kept. {1}',
+          stashHash.slice(0, 12), formatGitError(error, 1),
+        );
+        logError(`pull-auto-stash:${this.repoId}`, message, getRawErrorDetail(error));
+        throw new PullRestoreConflictError(message);
+      }
+    }
+
+    if (restore.conflict?.hash !== stashHash) {
+      try {
+        // Check the newest stash before removing the original backup.
+        const newest = (await this.git.raw(['rev-parse', '--verify', 'refs/stash'])).trim();
+        if (newest !== (restore.conflict?.hash ?? stashHash)) throw new Error('Stash list changed during update');
+        await this.dropStashByHash(stashHash);
+      } catch (error) {
+        if (error instanceof StashCleanupRecoveryError) throw error;
+        const message = vscode.l10n.t(
+          '[{0}]: Update completed, but the original recovery stash {1} could not be removed.',
+          path.basename(this.rootPath), stashHash.slice(0, 12),
+        );
+        logWarn(`pull-auto-stash:${this.repoId}`, message, getRawErrorDetail(error));
+        notifyWithLogAction('warning', message);
+      }
+    }
+
+    if (restore.conflict) {
       const message = vscode.l10n.t(
-        '[{0}]: Update completed and local changes were restored, but recovery stash {1} was kept.',
-        path.basename(this.rootPath), stashHash.slice(0, 12),
+        'Pull completed. Non-conflicting local changes were restored. Stash {0} contains the conflicting files.',
+        restore.conflict.hash.slice(0, 12),
       );
-      logWarn(`pull-auto-stash:${this.repoId}`, message, getRawErrorDetail(error));
-      notifyWithLogAction('warning', message);
+      logWarn(`pull-auto-stash:${this.repoId}`, message);
+      throw new PullRestoreConflictError(message);
     }
     return result;
   }
@@ -1845,21 +1882,6 @@ export class GitService {
   private async findPullStash(marker: string): Promise<string | undefined> {
     const entries = await this.git.raw(['stash', 'list', '--format=%H%x00%gs']);
     return entries.split('\n').find(entry => entry.endsWith(`: ${marker}`))?.split('\0')[0];
-  }
-
-  /** Check the tracked three-way merge and untracked collisions without changing the worktree. */
-  private async checkPullStashCanApply(stashHash: string): Promise<void> {
-    if (!await this.canRestorePullStash()) {
-      throw new Error(vscode.l10n.t('The repository has unresolved changes after the pull.'));
-    }
-    const base = (await this.git.raw(['rev-parse', `${stashHash}^1`])).trim();
-    await this.git.raw(['merge-tree', '--write-tree', `--merge-base=${base}`, 'HEAD', stashHash]);
-    const untracked = await this.git.raw(['ls-tree', '-rz', '--name-only', `${stashHash}^3`]).catch(() => '');
-    for (const filePath of untracked.split('\0').filter(Boolean)) {
-      if (fs.existsSync(path.join(this.rootPath, filePath))) {
-        throw new Error(vscode.l10n.t('The pulled changes already contain "{0}".', filePath));
-      }
-    }
   }
 
   private async canRestorePullStash(): Promise<boolean> {
@@ -2503,35 +2525,39 @@ export class GitService {
       // Get files for this stash entry
       const files: Array<{ path: string; status: string; added?: number; removed?: number }> = [];
       try {
+        const args = ['diff', '--no-renames', '--ignore-submodules=none', '-z'];
+        const base = `${hash}^1`;
+        const [numstatRaw, workingRaw, indexRaw] = await Promise.all([
+          this.git.raw([...args, '--numstat', base, hash, '--']),
+          this.git.raw([...args, '--name-status', base, hash, '--']),
+          this.git.raw([...args, '--name-status', base, `${hash}^2`, '--']),
+        ]);
         const stats = new Map<string, { added: number; removed: number }>();
-        const numstatRaw = await this.git.raw(['stash', 'show', '--numstat', '--no-renames', hash]).catch(() => '');
-        for (const line of numstatRaw.trim().split('\n')) {
-          const parts = line.split('\t');
-          if (parts.length < 3) continue;
-          const added = parseInt(parts[0], 10);
-          const removed = parseInt(parts[1], 10);
-          const path = parts[2].trim();
-          if (path && !isNaN(added) && !isNaN(removed)) stats.set(path, { added, removed });
+        for (const entry of numstatRaw.split('\0')) {
+          const [added, removed, ...fileParts] = entry.split('\t');
+          const filePath = fileParts.join('\t');
+          if (filePath && added !== '-' && removed !== '-') {
+            stats.set(filePath, { added: Number(added), removed: Number(removed) });
+          }
         }
 
-        const fileRaw = await this.git.raw(['stash', 'show', '--name-status', '--no-renames', hash]);
-        for (const fileLine of fileRaw.trim().split('\n')) {
-          if (!fileLine.trim()) continue;
-          const fileParts = fileLine.split('\t');
-          if (fileParts.length < 2) continue;
-          const statusLetter = fileParts[0].trim()[0];
-          const filePath = fileParts[fileParts.length - 1].trim();
-          const s = stats.get(filePath);
-          files.push({ path: filePath, status: statusLetter, added: s?.added, removed: s?.removed });
+        const seen = new Set<string>();
+        for (const raw of [workingRaw, indexRaw]) {
+          const fields = raw.split('\0');
+          for (let i = 0; i + 1 < fields.length; i += 2) {
+            const filePath = fields[i + 1];
+            if (seen.has(filePath)) continue;
+            seen.add(filePath);
+            files.push({ path: filePath, status: fields[i][0], ...stats.get(filePath) });
+          }
         }
       } catch { /* stash might have no files */ }
 
       // Also include untracked files saved in stash^3 (created by `git stash -u`)
       try {
-        const untrackedRaw = await this.git.raw(['ls-tree', '-r', '--name-only', `${hash}^3`]);
+        const untrackedRaw = await this.git.raw(['ls-tree', '-rz', '--name-only', `${hash}^3`]);
         const trackedPaths = new Set(files.map(f => f.path));
-        for (const f of untrackedRaw.trim().split('\n')) {
-          const filePath = f.trim();
+        for (const filePath of untrackedRaw.split('\0')) {
           if (filePath && !trackedPaths.has(filePath)) {
             files.push({ path: filePath, status: '?' });
           }
@@ -2549,7 +2575,20 @@ export class GitService {
   }
 
   async stashShow(stashRef: string, filePath: string): Promise<string> {
-    return this.git.raw(['stash', 'show', '-p', stashRef, '--', filePath]).catch(() => '');
+    const { hash } = await this.resolveStash(stashRef);
+    const snapshot = await this.getStashTrackedSnapshot(hash, filePath);
+    if (!snapshot) return '';
+    return this.git.raw(['diff', '--no-renames', `${hash}^1`, snapshot, '--', `:(literal)${filePath}`]);
+  }
+
+  private async getStashTrackedSnapshot(stash: string, filePath: string): Promise<string | undefined> {
+    for (const snapshot of [stash, `${stash}^2`]) {
+      const changed = await this.git.raw([
+        'diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z',
+        `${stash}^1`, snapshot, '--', `:(literal)${filePath}`,
+      ]);
+      if (changed.split('\0').includes(filePath)) return snapshot;
+    }
   }
 
   async stashPush(message: string, paths?: string[]): Promise<void> {
@@ -2613,12 +2652,11 @@ export class GitService {
     await this.withStashMutation(async () => {
       const { hash } = await this.resolveStash(stashRef);
       const literalPath = `:(literal)${filePath}`;
-      const base = (await this.git.raw(['rev-parse', `${hash}^1`])).trim();
-      const tracked = await this.git.raw(['diff', '--name-only', '--no-renames', '-z', base, hash]);
+      const snapshot = await this.getStashTrackedSnapshot(hash, filePath);
       const untracked = await this.git.raw(['ls-tree', '-rz', '--name-only', `${hash}^3`]).catch(() => '');
-      const isTracked = tracked.split('\0').includes(filePath);
       const isUntracked = untracked.split('\0').includes(filePath);
-      if (!isTracked && !isUntracked) {
+      const source = isUntracked ? `${hash}^3` : snapshot;
+      if (!source) {
         throw new Error(vscode.l10n.t('This file is not in the selected stash. Refresh the Stash tab and retry.'));
       }
       const dirty = await this.git.raw(['status', '--porcelain', '--untracked-files=all', '--', literalPath]);
@@ -2629,15 +2667,14 @@ export class GitService {
         if (fs.existsSync(path.join(this.rootPath, filePath))) {
           throw new Error(vscode.l10n.t('This file already exists. Move it before applying the stashed file.'));
         }
-        await this.git.raw(['restore', `--source=${hash}^3`, '--worktree', '--', literalPath]);
+        await this.git.raw(['restore', `--source=${source}`, '--worktree', '--', literalPath]);
         return;
       }
 
-      const patch = await this.git.raw(['diff', '--binary', '--no-renames', base, hash, '--', literalPath]);
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitcharm-stash-file-'));
       const patchPath = path.join(tempDir, 'change.patch');
       try {
-        fs.writeFileSync(patchPath, patch);
+        await this.git.raw(['diff', '--binary', '--no-renames', `--output=${patchPath}`, `${hash}^1`, source, '--', literalPath]);
         await this.git.raw(['apply', '--3way', '--binary', patchPath]);
         // git apply --3way updates the index; single-file recovery belongs in Changes.
         await this.git.raw(['restore', '--staged', '--', literalPath]);
@@ -2672,15 +2709,14 @@ export class GitService {
   }
 
   async getStashFileContent(stashRef: string, filePath: string): Promise<string> {
-    try {
-      return await this.git.show([`${stashRef}:${filePath}`]);
-    } catch {
-      try {
-        return await this.git.show([`${stashRef}^3:${filePath}`]);
-      } catch {
-        return '';
-      }
+    const stash = await this.resolveStash(stashRef).catch(() => undefined);
+    if (!stash) return '';
+    const snapshot = await this.getStashTrackedSnapshot(stash.hash, filePath);
+    if (snapshot) {
+      const content = await this.git.show([`${snapshot}:${filePath}`]).catch(() => undefined);
+      if (content !== undefined) return content;
     }
+    return this.git.show([`${stash.hash}^3:${filePath}`]).catch(() => '');
   }
 
   // ── Unpushed commits ──────────────────────────────────────────────────────
