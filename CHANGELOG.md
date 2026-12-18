@@ -5,6 +5,7 @@ All notable changes to GitCharm are documented in this file.
 ## Unreleased
 
 ### ✨ New Features
+- Browse local and remote branches in collapsible folders in the branch menu. Folders start closed, and typing searches full branch names across all folders.
 - Use **Show Folder History** in the Explorer, Changes view, or commit detail tree to see commits affecting a folder and its subfolders. Commit details and two-commit comparisons show only changes inside the selected folder.
 - Copy absolute or workspace-relative paths from file and folder context menus in the Changes list.
 - Pull and Update Project automatically save local changes, including untracked files, before updating. Files that can be restored keep their staged and unstaged changes. Only conflicting files remain in the Stash tab for manual recovery. Disable automatic stashing with `gitchyan.autoStashOnPull`.

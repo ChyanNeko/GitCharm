@@ -13,6 +13,7 @@ import { offerRenameBranchRemoteSync } from '../utils/renameBranchRemoteSync';
 import { handleDirtyCheckout } from '../utils/dirtyCheckoutHandler';
 import { promptBranchName } from '../utils/branchNamePrompt';
 import { pickRefQuickPick } from '../utils/refPicker';
+import { showBranchQuickPick, type BranchMenuItem } from './branchQuickPick';
 
 /** Whether the "gitchyan.showLastCommitInBranchMenu" setting is enabled (off by default). */
 function showLastCommitInBranchMenu(): boolean {
@@ -244,9 +245,7 @@ export class BranchStatusBar implements vscode.Disposable {
       if (meta) { await this.showRepoBranchMenu(meta); return; }
     }
 
-    type MenuItem = vscode.QuickPickItem & { action: () => Promise<void> | void };
-
-    const items: MenuItem[] = [];
+    const items: BranchMenuItem[] = [];
 
     // Detect any repo in merge/rebase conflict state
     const conflictStates = await Promise.all(
@@ -259,7 +258,7 @@ export class BranchStatusBar implements vscode.Disposable {
     const inConflict = conflictStates.filter(Boolean) as { meta: RepoMeta; state: 'merge' | 'rebase' }[];
 
     if (inConflict.length > 0) {
-      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} } as unknown as MenuItem);
+      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} });
       for (const { meta, state } of inConflict) {
         const label = state === 'merge'
           ? `$(error) ${vscode.l10n.t('Abort Merge in {0}', meta.name)}`
@@ -273,7 +272,7 @@ export class BranchStatusBar implements vscode.Disposable {
           action: () => this.abortOperation(meta, state),
         });
       }
-      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} } as unknown as MenuItem);
+      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} });
     }
 
     const suppressDivergedMenu = vscode.workspace.getConfiguration('gitchyan').get<boolean>('suppressDivergedBranchWarning') === true;
@@ -283,8 +282,8 @@ export class BranchStatusBar implements vscode.Disposable {
         detail: `  ${vscode.l10n.t('Repositories are not on the same branch')}`,
         alwaysShow: true,
         action: async () => {},
-      } as unknown as MenuItem);
-      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} } as unknown as MenuItem);
+      });
+      items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, action: async () => {} });
     }
 
     const isSingleRepo = metas.length === 1;
@@ -388,7 +387,7 @@ export class BranchStatusBar implements vscode.Disposable {
         label: vscode.l10n.t('PROJECTS'),
         kind: vscode.QuickPickItemKind.Separator,
         action: async () => {},
-      } as unknown as MenuItem);
+      });
 
       for (const meta of metas) {
         const repo = this.manager.getRepo(meta.id);
@@ -422,16 +421,11 @@ export class BranchStatusBar implements vscode.Disposable {
       await this.appendCommonTags(items, metas);
     }
 
-    const pick = await vscode.window.showQuickPick(items, {
-      title: vscode.l10n.t('GitCharm — Git Menu'),
-      matchOnDescription: true,
-    });
-
-    if (pick) await pick.action();
+    await showBranchQuickPick(vscode.l10n.t('GitCharm — Git Menu'), items);
   }
 
   private async appendCommonBranches(
-    items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }>,
+    items: BranchMenuItem[],
     metas: RepoMeta[]
   ): Promise<void> {
     const perRepo = await Promise.allSettled(
@@ -444,6 +438,7 @@ export class BranchStatusBar implements vscode.Disposable {
     // Only meaningful with exactly one repo — with several, a same-named branch
     // can point at different commits per repo, so per-commit info can't be shown as shared.
     const singleRepoBranches = isSingleRepo && perRepo[0]?.status === 'fulfilled' ? perRepo[0].value : [];
+    const branchesByRef = new Map(singleRepoBranches.map(b => [b.fullName, b]));
     const singleRepoService = isSingleRepo ? this.manager.getRepo(metas[0]!.id) : undefined;
     const singleRepoPrimaryRemote = singleRepoBranches.find(b => b.isRemote)?.remoteName;
     const actualDefaultBranch = singleRepoService && singleRepoPrimaryRemote
@@ -499,54 +494,48 @@ export class BranchStatusBar implements vscode.Disposable {
     // entry — only show the checkmark/"current" label when every repo agrees on one branch.
     const hasDivergence = heads.size > 1;
 
-    if (commonLocal.length > 0) {
-      items.push({
+    items.push(
+      {
         label: metas.length === 1 ? vscode.l10n.t('LOCAL BRANCHES') : vscode.l10n.t('COMMON LOCAL BRANCHES'),
-        kind: vscode.QuickPickItemKind.Separator,
-        action: async () => {},
-      } as unknown as typeof items[0]);
-      for (const name of commonLocal) {
-        const isCurrentSomewhere = heads.has(name);
-        const showAsCurrent = isCurrentSomewhere && !hasDivergence;
-        const icon = showAsCurrent ? '$(check)' : isPrimaryBranch(name, actualDefaultBranch) ? '$(star)' : '$(git-branch)';
-        const b = singleRepoBranches.find(x => !x.isRemote && x.name === name);
-        const aheadBehindLabel = b?.aheadBehind ? `↑${b.aheadBehind.ahead} ↓${b.aheadBehind.behind}` : '';
-        items.push({
-          label: `${icon} ${name}`,
-          description: isSingleRepo
-            ? [aheadBehindLabel, showAsCurrent ? currentBadge() : undefined, lastCommitDateLabel(b)].filter(Boolean).join('  ')
-            : (showAsCurrent ? currentBadge() : ''),
-          detail: isSingleRepo ? formatCommitDetail(b) : undefined,
-          action: () => this.showCommonBranchActionMenu(name, metas, isCurrentSomewhere, headLabel, undefined, undefined, false, false, hasDivergence),
-        });
-      }
-    }
-
-    if (commonRemote.length > 0) {
-      items.push({
+        branches: commonLocal.map(name => {
+          const isCurrentSomewhere = heads.has(name);
+          const showAsCurrent = isCurrentSomewhere && !hasDivergence;
+          const b = branchesByRef.get(`refs/heads/${name}`);
+          const aheadBehindLabel = b?.aheadBehind ? `↑${b.aheadBehind.ahead} ↓${b.aheadBehind.behind}` : '';
+          return {
+            name,
+            current: showAsCurrent,
+            primary: isPrimaryBranch(name, actualDefaultBranch),
+            description: isSingleRepo
+              ? [aheadBehindLabel, showAsCurrent ? currentBadge() : undefined, lastCommitDateLabel(b)].filter(Boolean).join('  ')
+              : (showAsCurrent ? currentBadge() : ''),
+            detail: isSingleRepo ? formatCommitDetail(b) : undefined,
+            action: () => this.showCommonBranchActionMenu(name, metas, isCurrentSomewhere, headLabel, undefined, undefined, false, false, hasDivergence),
+          };
+        }),
+      },
+      {
         label: metas.length === 1 ? vscode.l10n.t('REMOTE BRANCHES') : vscode.l10n.t('COMMON REMOTE BRANCHES'),
-        kind: vscode.QuickPickItemKind.Separator,
-        action: async () => {},
-      } as unknown as typeof items[0]);
-      for (const fullName of commonRemote) {
-        const baseName = fullName.includes('/') ? fullName.slice(fullName.indexOf('/') + 1) : fullName;
-        const b = singleRepoBranches.find(x => x.isRemote && x.name === fullName);
-        const primary = isPrimaryBranch(fullName, actualDefaultBranch);
-        items.push({
-          label: `$(cloud) ${fullName}`,
-          description: isSingleRepo ? lastCommitDateLabel(b) : '',
-          detail: isSingleRepo ? formatCommitDetail(b) : undefined,
-          // Checkout/pull/rename work on the local branch, but merge, rebase and
-          // compare must use the remote ref the user actually picked — merging the
-          // same-named local branch instead is usually a silent no-op.
-          action: () => this.showCommonBranchActionMenu(baseName, metas, false, headLabel, fullName, fullName, true, primary, hasDivergence),
-        });
-      }
-    }
+        branches: commonRemote.map(fullName => {
+          const baseName = fullName.includes('/') ? fullName.slice(fullName.indexOf('/') + 1) : fullName;
+          const b = branchesByRef.get(`refs/remotes/${fullName}`);
+          const primary = isPrimaryBranch(fullName, actualDefaultBranch);
+          return {
+            name: fullName,
+            remote: true,
+            primary,
+            description: isSingleRepo ? lastCommitDateLabel(b) : '',
+            detail: isSingleRepo ? formatCommitDetail(b) : undefined,
+            // Checkout/pull/rename use the local name, merge/rebase/compare need the full remote ref.
+            action: () => this.showCommonBranchActionMenu(baseName, metas, false, headLabel, fullName, fullName, true, primary, hasDivergence),
+          };
+        }),
+      },
+    );
   }
 
   private async appendCommonTags(
-    items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }>,
+    items: BranchMenuItem[],
     metas: RepoMeta[]
   ): Promise<void> {
     // Fetch tags and current branch for all repositories in parallel
@@ -606,7 +595,7 @@ export class BranchStatusBar implements vscode.Disposable {
       label: sectionLabel,
       kind: vscode.QuickPickItemKind.Separator,
       action: async () => {},
-    } as unknown as typeof items[0]);
+    });
 
     for (const tagName of tagNames) {
       const isActive = activeDetachedTags.has(tagName);
@@ -1175,9 +1164,8 @@ export class BranchStatusBar implements vscode.Disposable {
     const effectiveBranchName = currentBranch.detachedTag ?? currentBranch.detachedHash ?? currentBranch.name;
     const isDetached = !!currentBranch.detachedTag || !!currentBranch.detachedHash || currentBranch.name === 'HEAD';
 
-    type BranchItem = vscode.QuickPickItem & { action: () => Promise<void> | void };
-
-    const items: BranchItem[] = [
+    const remoteNames = new Set(remote.map(r => r.name.replace(/^[^/]+\//, '')));
+    const items: BranchMenuItem[] = [
       {
         label: `$(arrow-left) ${vscode.l10n.t('Back')}`,
         action: () => this.showMenu(),
@@ -1310,32 +1298,37 @@ export class BranchStatusBar implements vscode.Disposable {
         description: vscode.l10n.t('Add, remove, or edit remotes'),
         action: () => this.showRepoRemotesMenu(meta),
       },
-      { label: vscode.l10n.t({ message: 'LOCAL', comment: ['Quick pick section header for local branches'] }), kind: vscode.QuickPickItemKind.Separator, action: async () => {} },
-      ...local.map(b => {
-        const primary = isPrimaryBranch(b.name, actualDefaultBranch);
-        const icon = b.isHead ? '$(check)' : primary ? '$(star)' : '$(git-branch)';
-        const remoteNames = new Set(remote.map(r => r.name.replace(/^[^/]+\//, '')));
-        const hasRemote = b.isHead ? !!currentBranch.upstream : remoteNames.has(b.name);
-        const hasUnpushed = !hasRemote || (b.aheadBehind?.ahead ?? 0) > 0;
-        const aheadBehindLabel = b.aheadBehind ? `↑${b.aheadBehind.ahead} ↓${b.aheadBehind.behind}` : '';
-        return {
-          label: `${icon} ${b.name}`,
-          description: [aheadBehindLabel, lastCommitDateLabel(b)].filter(Boolean).join('  '),
-          detail: formatCommitDetail(b),
-          action: () => this.showSingleBranchActionMenu(b.name, meta, b.isHead, false, hasUnpushed, effectiveBranchName, primary),
-        };
-      }),
-      { label: vscode.l10n.t({ message: 'REMOTE', comment: ['Quick pick section header for remote branches'] }), kind: vscode.QuickPickItemKind.Separator, action: async () => {} },
-      ...remote.map(b => {
-        const primary = isPrimaryBranch(b.name, actualDefaultBranch);
-        const icon = primary ? '$(star)' : '$(cloud)';
-        return {
-          label: `${icon} ${b.name}`,
-          description: lastCommitDateLabel(b),
-          detail: formatCommitDetail(b),
-          action: () => this.showSingleBranchActionMenu(b.name, meta, false, true, false, effectiveBranchName, primary),
-        };
-      }),
+      {
+        label: vscode.l10n.t({ message: 'LOCAL', comment: ['Quick pick section header for local branches'] }),
+        branches: local.map(b => {
+          const primary = isPrimaryBranch(b.name, actualDefaultBranch);
+          const hasRemote = b.isHead ? !!currentBranch.upstream : remoteNames.has(b.name);
+          const hasUnpushed = !hasRemote || (b.aheadBehind?.ahead ?? 0) > 0;
+          const aheadBehindLabel = b.aheadBehind ? `↑${b.aheadBehind.ahead} ↓${b.aheadBehind.behind}` : '';
+          return {
+            name: b.name,
+            current: b.isHead,
+            primary,
+            description: [aheadBehindLabel, lastCommitDateLabel(b)].filter(Boolean).join('  '),
+            detail: formatCommitDetail(b),
+            action: () => this.showSingleBranchActionMenu(b.name, meta, b.isHead, false, hasUnpushed, effectiveBranchName, primary),
+          };
+        }),
+      },
+      {
+        label: vscode.l10n.t({ message: 'REMOTE', comment: ['Quick pick section header for remote branches'] }),
+        branches: remote.map(b => {
+          const primary = isPrimaryBranch(b.name, actualDefaultBranch);
+          return {
+            name: b.name,
+            remote: true,
+            primary,
+            description: lastCommitDateLabel(b),
+            detail: formatCommitDetail(b),
+            action: () => this.showSingleBranchActionMenu(b.name, meta, false, true, false, effectiveBranchName, primary),
+          };
+        }),
+      },
     ];
 
     if (tags.length > 0) {
@@ -1381,12 +1374,7 @@ export class BranchStatusBar implements vscode.Disposable {
       });
     }
 
-    const pick = await vscode.window.showQuickPick(items, {
-      title: vscode.l10n.t('{0} — Branches', meta.name),
-      matchOnDescription: true,
-    }) as BranchItem | undefined;
-
-    if (pick) await pick.action();
+    await showBranchQuickPick(vscode.l10n.t('{0} — Branches', meta.name), items);
   }
 
   private async showSingleTagActionMenu(

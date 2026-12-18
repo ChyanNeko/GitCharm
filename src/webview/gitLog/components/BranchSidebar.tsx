@@ -1,6 +1,7 @@
 import React, { useState, useRef, useLayoutEffect, useEffect, useCallback, useMemo, forwardRef } from 'react';
 import { ScrollArea } from '../../shared/ScrollArea';
 import type { BranchInfo, RepoMeta, TagInfo } from '../../shared/types';
+import { buildBranchTree, type BranchTreeFolder } from '../../../host/utils/branchTree';
 import { isPrimaryBranch } from '../../shared/branchUtils';
 import { primaryBranchColor } from '../../shared/branchColors';
 import { Codicon } from '../../shared/Codicon';
@@ -99,37 +100,6 @@ function splitPinned(list: MergedBranch[]): { pinned: MergedBranch[]; rest: Merg
   const pinned = [head, primary].filter((m): m is MergedBranch => !!m);
   const pinnedSet = new Set(pinned);
   return { pinned, rest: list.filter(m => !pinnedSet.has(m)) };
-}
-
-// A branch tree groups merged branches (or tags) by "/"-separated path segments (e.g.
-// "pr/strayge/34" becomes folder "pr" > folder "strayge" > leaf "34"), mirroring how most
-// git tools present slash-namespaced refs. Folders carry no ref of their own — only leaves do.
-interface BranchTreeFolder<T> {
-  kind: 'folder';
-  name: string;
-  path: string; // full slash-joined path from the section root, used as the collapse key
-  folders: BranchTreeFolder<T>[];
-  leaves: T[];
-}
-
-function buildBranchTree<T>(list: T[], getPath: (item: T) => string): BranchTreeFolder<T> {
-  const root: BranchTreeFolder<T> = { kind: 'folder', name: '', path: '', folders: [], leaves: [] };
-  for (const item of list) {
-    const segments = getPath(item).split('/').filter(Boolean);
-    let node = root;
-    for (let i = 0; i < segments.length - 1; i++) {
-      const segment = segments[i];
-      const path = node.path ? `${node.path}/${segment}` : segment;
-      let child = node.folders.find(f => f.name === segment);
-      if (!child) {
-        child = { kind: 'folder', name: segment, path, folders: [], leaves: [] };
-        node.folders.push(child);
-      }
-      node = child;
-    }
-    node.leaves.push(item);
-  }
-  return root;
 }
 
 function collectFolderPaths<T>(node: BranchTreeFolder<T>, out: string[] = []): string[] {
